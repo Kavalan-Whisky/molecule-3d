@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分子 3D 檢視 Molecule 3D</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1220;color:#e8eef7}
+header{padding:20px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:1.7rem}.sub{color:#9fb3c8;margin:6px 0}
+main{max-width:1080px;margin:auto;padding:12px 16px 24px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:1.6fr 1fr}}
+.card{background:#131e33;border:1px solid #26395c;border-radius:16px;padding:16px}
+canvas{width:100%;height:auto;display:block;background:radial-gradient(circle at 50% 40%,#1c2c4a,#0a1120);border-radius:12px;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+button,select,input{font:inherit}button{background:#1e2f4f;color:#e8eef7;border:1px solid #38507c;border-radius:999px;padding:8px 14px;cursor:pointer}
+button:hover,button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.chip{font-size:.9rem}.muted{color:#9fb3c8;font-size:.92rem;line-height:1.6}
+#info,#measure{background:#0d1730;border:1px solid #26395c;border-radius:12px;padding:12px;min-height:64px;line-height:1.65}
+.legend{display:flex;flex-wrap:wrap;gap:10px}.legend span{display:inline-flex;gap:6px;align-items:center;font-size:.9rem}
+.dot{width:16px;height:16px;border-radius:50%;border:1px solid #ffffff55;display:inline-block}
+label{font-size:.92rem;color:#c7d5e8}input[type=range]{accent-color:#38bdf8}
+footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:#7d90aa;font-size:.85rem;line-height:1.6}
+.badge{background:#7c2d12;color:#fed7aa;border-radius:999px;padding:2px 10px;font-size:.8rem}
+</style></head><body>
+<header><h1>🧬 分子 3D 檢視</h1><p class="sub">拖曳旋轉、滾輪／滑桿縮放、點選原子查看資訊。座標為教學用約略結構（Å 量級），非量子化學計算結果。</p></header>
+<main>
+<section class="card">
+<div class="row" id="presets" aria-label="分子預設"></div>
+<canvas id="view" width="720" height="520" aria-label="分子三維畫布"></canvas>
+<div class="row">
+<button data-mode="ball" class="mode on">球棍模型</button>
+<button data-mode="space" class="mode">空間填充</button>
+<button data-mode="stick" class="mode">棍狀模型</button>
+<button id="autoBtn" aria-pressed="false">▶ 自動旋轉</button>
+<button id="resetBtn">重設視角</button>
+</div>
+<div class="row"><label>縮放 <input id="zoom" type="range" min="30" max="220" value="90"></label>
+<label><input type="checkbox" id="labels" checked> 顯示元素標籤</label></div>
+<p class="muted">操作：拖曳旋轉 · 雙指／滾輪縮放 · 點原子選取（最多 3 個：2 個量鍵長、3 個量鍵角，再點一次取消）。</p>
+</section>
+<aside class="card">
+<h2 id="molName" style="margin-top:0"></h2><p id="molDesc" class="muted"></p>
+<p><span class="badge">約略結構</span> <span id="formula" class="muted"></span></p>
+<h3>原子資訊</h3><div id="info">將滑鼠移到原子上，或點選原子。</div>
+<h3>量測</h3><div id="measure">尚未選取原子。</div>
+<div class="row"><button id="clearSel">清除選取</button></div>
+<h3>元素圖例（CPK 配色）</h3><div class="legend" id="legend"></div>
+<h3>鍵結清單</h3><p id="bonds" class="muted"></p>
+</aside>
+</main>
+<footer>免責聲明：本頁為教育／資訊用途的靜態示範，分子座標、鍵長與鍵角為約略教學值（咖啡因等較大分子尤其為示意排布），不應作為研究、醫療或安全決策依據。所有運算皆在本機瀏覽器完成，不上傳資料。</footer>
+<script>
+"use strict";
+var ELEMENTS={
+ H:{name:"氫",en:"Hydrogen",color:"#ffffff",text:"#111",radius:0.31,vdw:1.20,mass:1.008},
+ C:{name:"碳",en:"Carbon",color:"#909090",text:"#fff",radius:0.76,vdw:1.70,mass:12.011},
+ N:{name:"氮",en:"Nitrogen",color:"#3050f8",text:"#fff",radius:0.71,vdw:1.55,mass:14.007},
+ O:{name:"氧",en:"Oxygen",color:"#ff0d0d",text:"#fff",radius:0.66,vdw:1.52,mass:15.999},
+ S:{name:"硫",en:"Sulfur",color:"#ffff30",text:"#111",radius:1.05,vdw:1.80,mass:32.06},
+ Cl:{name:"氯",en:"Chlorine",color:"#1ff01f",text:"#111",radius:1.02,vdw:1.75,mass:35.45}
+};
+function A(el,x,y,z){return{el:el,x:x,y:y,z:z};}
+function ring(n,r,el,phase){var a=[],i;for(i=0;i<n;i++){var t=(phase||0)+i*2*Math.PI/n;a.push(A(el,r*Math.cos(t),r*Math.sin(t),0));}return a;}
+var benzeneAtoms=ring(6,1.40,"C",Math.PI/6),benzeneBonds=[],i;
+for(i=0;i<6;i++){var c=benzeneAtoms[i],m=Math.hypot(c.x,c.y);benzeneAtoms.push(A("H",c.x/m*2.48,c.y/m*2.48,0));benzeneBonds.push([i,(i+1)%6,i%2?1:2]);benzeneBonds.push([i,6+i,1]);}
+/* Caffeine C8H10N4O2: schematic planar fused-ring layout (approximate) */
+var caf=[A("C",-1.4,0.7,0),A("N",-0.2,1.4,0),A("C",0.9,0.7,0),A("N",0.9,-0.7,0),A("C",-0.2,-1.4,0),A("N",-1.4,-0.7,0),
+ A("C",1.9,1.5,0),A("N",2.9,0.7,0),A("C",2.9,-0.7,0),A("O",-2.5,1.3,0),A("O",-0.2,-2.6,0),
+ A("C",-0.2,2.8,0),A("C",-2.6,-1.4,0),A("C",4.3,-1.3,0),
+ A("H",-0.2,3.4,0.7),A("H",-0.8,3.0,-0.7),A("H",0.7,3.0,-0.4),A("H",-3.2,-0.8,0.7),A("H",-3.2,-2.0,-0.5),A("H",-2.0,-1.9,0.8),
+ A("H",4.9,-0.6,0.6),A("H",4.9,-2.0,-0.4),A("H",3.9,-1.7,0.9),A("H",2.2,2.2,0)];
+var cafBonds=[[0,1,1],[1,2,1],[2,3,2],[3,4,1],[4,5,1],[5,0,2],[2,6,1],[6,7,2],[7,8,1],[8,3,1],[0,9,2],[4,10,2],[1,11,1],[5,12,1],[8,13,1],
+ [11,14,1],[11,15,1],[11,16,1],[12,17,1],[12,18,1],[12,19,1],[13,20,1],[13,21,1],[13,22,1],[6,23,1]];
+var MOLECULES=[
+{id:"water",name:"水",formula:"H₂O",desc:"彎曲形分子，H–O–H 鍵角約 104.5°，極性分子，是生命與化學反應的重要溶劑。",
+ atoms:[A("O",0,0,0),A("H",0.757,0.586,0),A("H",-0.757,0.586,0)],bonds:[[0,1,1],[0,2,1]]},
+{id:"methane",name:"甲烷",formula:"CH₄",desc:"正四面體結構，H–C–H 鍵角約 109.5°，天然氣的主要成分。",
+ atoms:[A("C",0,0,0),A("H",0.63,0.63,0.63),A("H",-0.63,-0.63,0.63),A("H",-0.63,0.63,-0.63),A("H",0.63,-0.63,-0.63)],
+ bonds:[[0,1,1],[0,2,1],[0,3,1],[0,4,1]]},
+{id:"co2",name:"二氧化碳",formula:"CO₂",desc:"直線形分子 O=C=O，鍵角 180°，整體為非極性分子。",
+ atoms:[A("C",0,0,0),A("O",1.16,0,0),A("O",-1.16,0,0)],bonds:[[0,1,2],[0,2,2]]},
+{id:"ammonia",name:"氨",formula:"NH₃",desc:"三角錐形，氮上有一對孤對電子，H–N–H 鍵角約 107°。",
+ atoms:[A("N",0,0.38,0),A("H",0.937,0,0),A("H",-0.469,0,0.811),A("H",-0.469,0,-0.811)],
+ bonds:[[0,1,1],[0,2,1],[0,3,1]]},
+{id:"ethanol",name:"乙醇",formula:"C₂H₆O",desc:"CH₃–CH₂–OH，含羥基（–OH），可與水互溶，常見於酒精飲料與消毒用品。",
+ atoms:[A("C",-1.45,0,0),A("C",0,0.35,0),A("O",1.15,-0.35,0),
+  A("H",-1.85,0.95,0.35),A("H",-1.85,-0.55,0.85),A("H",-1.85,-0.35,-0.9),
+  A("H",0.15,1.35,0.45),A("H",0.1,0.45,-1.0),A("H",1.75,0.35,0.25)],
+ bonds:[[0,1,1],[1,2,1],[0,3,1],[0,4,1],[0,5,1],[1,6,1],[1,7,1],[2,8,1]]},
+{id:"benzene",name:"苯環（苯）",formula:"C₆H₆",desc:"平面正六邊形芳香環，鍵以交替單／雙鍵示意（實際為離域 π 電子）。",
+ atoms:benzeneAtoms,bonds:benzeneBonds},
+{id:"caffeine",name:"咖啡因",formula:"C₈H₁₀N₄O₂",desc:"嘌呤類生物鹼，雙環骨架加三個甲基；本頁座標為示意排布（約略結構）。",
+ atoms:caf,bonds:cafBonds}
+];
+var state={mol:MOLECULES[0],rotX:-0.35,rotY:0.6,zoom:90,mode:"ball",auto:false,selected:[],hover:-1,labels:true};
+function $(id){return document.getElementById(id);}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);}
+function bondLength(mol,i,j){return dist(mol.atoms[i],mol.atoms[j]);}
+function bondAngle(mol,i,j,k){ /* angle i-j-k in degrees */
+ var a=mol.atoms[i],b=mol.atoms[j],c=mol.atoms[k];
+ var v1=[a.x-b.x,a.y-b.y,a.z-b.z],v2=[c.x-b.x,c.y-b.y,c.z-b.z];
+ var d1=Math.hypot.apply(null,v1),d2=Math.hypot.apply(null,v2);
+ if(!d1||!d2)return NaN;
+ var cos=(v1[0]*v2[0]+v1[1]*v2[1]+v1[2]*v2[2])/(d1*d2);
+ return Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
+}
+function rotatePoint(p,rx,ry){
+ var cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+ var x=p.x*cy+p.z*sy, z=-p.x*sy+p.z*cy, y=p.y;
+ var y2=y*cx-z*sx, z2=y*sx+z*cx;
+ return{x:x,y:y2,z:z2};
+}
+function project(p,w,h){
+ var r=rotatePoint(p,state.rotX,state.rotY),f=8/(8+r.z);
+ return{x:w/2+r.x*state.zoom*f,y:h/2-r.y*state.zoom*f,z:r.z,scale:f};
+}
+function atomRadius(el){
+ var e=ELEMENTS[el];
+ if(state.mode==="space")return e.vdw*state.zoom*0.62;
+ if(state.mode==="stick")return Math.max(4,state.zoom*0.07);
+ return Math.max(6,e.radius*state.zoom*0.55);
+}
+function shade(hex,f){var n=parseInt(hex.slice(1),16),r=Math.min(255,((n>>16)&255)*f),g=Math.min(255,((n>>8)&255)*f),b=Math.min(255,(n&255)*f);
+ return "rgb("+Math.round(r)+","+Math.round(g)+","+Math.round(b)+")";}
+var canvas=$("view"),ctx=canvas&&canvas.getContext?canvas.getContext("2d"):null;
+function draw(){
+ if(!ctx)return;
+ var w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);
+ var pts=state.mol.atoms.map(function(a){return project(a,w,h);});
+ var order=state.mol.atoms.map(function(_,i){return i;}).sort(function(a,b){return pts[b].z-pts[a].z;});
+ /* bonds first (painter: far to near by mean z), as thick lines / cylinders */
+ var bonds=state.mol.bonds.slice().sort(function(p,q){return (pts[q[0]].z+pts[q[1]].z)-(pts[p[0]].z+pts[p[1]].z);});
+ if(state.mode!=="space")bonds.forEach(function(b){
+   var p=pts[b[0]],q=pts[b[1]],order2=b[2]||1;
+   var dx=q.x-p.x,dy=q.y-p.y,len=Math.hypot(dx,dy)||1,nx=-dy/len,ny=dx/len;
+   ctx.lineCap="round";
+   for(var k=0;k<order2;k++){
+     var off=(k-(order2-1)/2)*7;
+     ctx.strokeStyle="#cbd5e1";ctx.lineWidth=state.mode==="stick"?9:6;
+     ctx.beginPath();ctx.moveTo(p.x+nx*off,p.y+ny*off);ctx.lineTo(q.x+nx*off,q.y+ny*off);ctx.stroke();
+     ctx.strokeStyle="rgba(15,23,42,.35)";ctx.lineWidth=2;
+     ctx.beginPath();ctx.moveTo(p.x+nx*(off+2),p.y+ny*(off+2));ctx.lineTo(q.x+nx*(off+2),q.y+ny*(off+2));ctx.stroke();
+   }
+ });
+ order.forEach(function(i){
+   var a=state.mol.atoms[i],p=pts[i],e=ELEMENTS[a.el],r=atomRadius(a.el)*p.scale;
+   var g=ctx.createRadialGradient(p.x-r*0.35,p.y-r*0.4,r*0.1,p.x,p.y,r);
+   g.addColorStop(0,shade(e.color,1.35));g.addColorStop(0.55,e.color);g.addColorStop(1,shade(e.color,0.45));
+   ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);ctx.fill();
+   if(state.selected.indexOf(i)>=0){ctx.strokeStyle="#facc15";ctx.lineWidth=3;ctx.beginPath();ctx.arc(p.x,p.y,r+4,0,7);ctx.stroke();}
+   else if(state.hover===i){ctx.strokeStyle="#38bdf8";ctx.lineWidth=2;ctx.beginPath();ctx.arc(p.x,p.y,r+3,0,7);ctx.stroke();}
+   if(state.labels&&state.mode!=="stick"&&r>11){ctx.fillStyle=e.text;ctx.font="bold "+Math.min(20,r*0.8)+"px system-ui";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(a.el,p.x,p.y);}
+ });
+ state._pts=pts;
+}
+function atomInfo(i){
+ var a=state.mol.atoms[i],e=ELEMENTS[a.el];
+ var bonded=state.mol.bonds.filter(function(b){return b[0]===i||b[1]===i;}).length;
+ return "<b>#"+(i+1)+" "+e.name+"（"+a.el+" · "+e.en+"）</b><br>約略座標：("+a.x.toFixed(2)+", "+a.y.toFixed(2)+", "+a.z.toFixed(2)+") Å"+
+  "<br>共價半徑約 "+e.radius+" Å · 范德華半徑約 "+e.vdw+" Å · 原子量約 "+e.mass+"<br>在此分子中連接 "+bonded+" 條鍵。";
+}
+function updateMeasure(){
+ var s=state.selected,el=$("measure");
+ if(!s.length){el.textContent="尚未選取原子。點選 2 個量距離、3 個量鍵角（中間者為頂點）。";return;}
+ var names=s.map(function(i){return "#"+(i+1)+" "+state.mol.atoms[i].el;}).join(" → ");
+ var txt="已選："+names;
+ if(s.length===2)txt+="<br>距離／鍵長約 <b>"+bondLength(state.mol,s[0],s[1]).toFixed(2)+" Å</b>（約略值）";
+ if(s.length===3)txt+="<br>鍵角 ∠"+names+" 約 <b>"+bondAngle(state.mol,s[0],s[1],s[2]).toFixed(1)+"°</b>"+
+   "<br>兩邊長約 "+bondLength(state.mol,s[0],s[1]).toFixed(2)+" Å、"+bondLength(state.mol,s[1],s[2]).toFixed(2)+" Å（約略值）";
+ el.innerHTML=txt;
+}
+function selectAtom(i){
+ var k=state.selected.indexOf(i);
+ if(k>=0)state.selected.splice(k,1);
+ else{state.selected.push(i);if(state.selected.length>3)state.selected.shift();}
+ $("info").innerHTML=atomInfo(i);updateMeasure();draw();return state.selected.slice();
+}
+function loadMolecule(id){
+ var m=MOLECULES.filter(function(x){return x.id===id;})[0]||MOLECULES[0];
+ state.mol=m;state.selected=[];state.hover=-1;
+ $("molName").textContent=m.name;$("molDesc").textContent=m.desc;
+ $("formula").textContent=m.formula+" · "+m.atoms.length+" 個原子 · "+m.bonds.length+" 條鍵";
+ $("bonds").textContent=m.bonds.map(function(b){return m.atoms[b[0]].el+(b[0]+1)+(b[2]===2?"=":"–")+m.atoms[b[1]].el+(b[1]+1);}).join("、");
+ $("info").textContent="將滑鼠移到原子上，或點選原子。";updateMeasure();
+ Array.prototype.forEach.call(document.querySelectorAll("#presets button"),function(b){b.classList.toggle("on",b.dataset.id===m.id);});
+ draw();return m;
+}
+function setMode(mode){state.mode=mode;
+ Array.prototype.forEach.call(document.querySelectorAll(".mode"),function(b){b.classList.toggle("on",b.dataset.mode===mode);});draw();return mode;}
+function pick(mx,my){
+ if(!state._pts)draw();var best=-1,bd=1e9;
+ (state._pts||[]).forEach(function(p,i){var r=Math.max(16,atomRadius(state.mol.atoms[i].el)*p.scale);
+   var d=Math.hypot(p.x-mx,p.y-my);if(d<r&&d<bd){bd=d;best=i;}});
+ return best;
+}
+/* UI build */
+MOLECULES.forEach(function(m){var b=document.createElement("button");b.textContent=m.name+" "+m.formula;b.dataset.id=m.id;b.className="chip";
+ b.addEventListener("click",function(){loadMolecule(m.id);});$("presets").appendChild(b);});
+Object.keys(ELEMENTS).forEach(function(k){var e=ELEMENTS[k],s=document.createElement("span");
+ s.innerHTML='<i class="dot" style="background:'+e.color+'"></i>'+k+" "+e.name;$("legend").appendChild(s);});
+Array.prototype.forEach.call(document.querySelectorAll(".mode"),function(b){b.addEventListener("click",function(){setMode(b.dataset.mode);});});
+$("zoom").addEventListener("input",function(e){state.zoom=+e.target.value;draw();});
+$("labels").addEventListener("change",function(e){state.labels=e.target.checked;draw();});
+$("clearSel").addEventListener("click",function(){state.selected=[];updateMeasure();draw();});
+$("resetBtn").addEventListener("click",function(){state.rotX=-0.35;state.rotY=0.6;state.zoom=90;$("zoom").value=90;draw();});
+var raf=null;
+function loop(){if(!state.auto)return;state.rotY+=0.015;draw();raf=requestAnimationFrame(loop);}
+$("autoBtn").addEventListener("click",function(){state.auto=!state.auto;this.textContent=state.auto?"⏸ 停止旋轉":"▶ 自動旋轉";
+ this.setAttribute("aria-pressed",state.auto);if(state.auto)loop();else if(raf)cancelAnimationFrame(raf);});
+/* pointer drag / hover / click / wheel */
+var drag=null,moved=0;
+function pos(e){var r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height};}
+if(canvas){
+ canvas.addEventListener("pointerdown",function(e){drag=pos(e);moved=0;try{canvas.setPointerCapture(e.pointerId);}catch(_){}});
+ canvas.addEventListener("pointermove",function(e){var p=pos(e);
+   if(drag){var dx=p.x-drag.x,dy=p.y-drag.y;moved+=Math.abs(dx)+Math.abs(dy);
+     state.rotY+=dx*0.01;state.rotX=Math.max(-1.5,Math.min(1.5,state.rotX+dy*0.01));drag=p;draw();}
+   else{var i=pick(p.x,p.y);if(i!==state.hover){state.hover=i;if(i>=0)$("info").innerHTML=atomInfo(i);draw();}}});
+ canvas.addEventListener("pointerup",function(e){var p=pos(e);if(drag&&moved<6){var i=pick(p.x,p.y);if(i>=0)selectAtom(i);}drag=null;});
+ canvas.addEventListener("wheel",function(e){e.preventDefault();state.zoom=Math.max(30,Math.min(220,state.zoom*(e.deltaY<0?1.1:0.9)));$("zoom").value=state.zoom;draw();},{passive:false});
+}
+loadMolecule("water");
+window.__app={MOLECULES:MOLECULES,ELEMENTS:ELEMENTS,state:state,loadMolecule:loadMolecule,setMode:setMode,
+ selectAtom:selectAtom,bondLength:bondLength,bondAngle:bondAngle,rotatePoint:rotatePoint,project:project,
+ pick:pick,draw:draw,atomRadius:atomRadius,atomInfo:atomInfo};
+</script></body></html>
